@@ -25,9 +25,13 @@ singleton.
    ConnectionQualityMonitor="*res://addons/ConnQualityKit/ConnectionQualityMonitor.cs"
    ```
 3. Attach a probe source: `ConnectionQualityMonitor.Instance.AttachProbeSource(yourSource)`.
-   Without one attached, the monitor stays inert — `LocalQuality` remains
-   `ConnectionQuality.Host` and no RTT samples accumulate — rather than
-   throwing.
+   Calling it is never required to avoid a crash — nothing throws without
+   one — but "stays inert" only holds offline/unnetworked or while this
+   instance is the server. A **live-networked client** with no source
+   attached (or one whose source hasn't delivered a sample yet) reports
+   `Health = Timeout`, an honest "no quality data yet" reading, not `Host`.
+   See Porting caveats for why, and for how the outbound RPC that would
+   otherwise relay that reading to the server every 0.5s is suppressed.
 
 ## API
 
@@ -90,6 +94,30 @@ public sealed class NetworkClockProbeSource : IProbeSource
 A host without NetClockKit wires whatever it has instead (its own clock, or
 a test fake) — the monitor never knows the difference.
 
+**A live-networked client with no probe source attached is not inert — it
+reports `Timeout`, honestly.** `LocalQuality` only defaults to (and stays)
+`ConnectionQuality.Host` while offline/unnetworked or while this instance is
+the server (`Recalculate()`'s `Multiplayer.IsServer()` branch). For anyone
+else, `staleSeconds` is seeded from `_lastResponseUsec`, which only a
+`SampleReceived` event ever sets; with no source attached — or one attached
+but not yet delivering samples, e.g. wired before the connection finishes
+handshaking — `staleSeconds` stays `double.MaxValue` forever, and
+`ConnectionQualityPolicy.Calculate` classifies that as `Health = Timeout`.
+That is arguably the *correct* reading (a client with no data genuinely has
+no quality signal), but left alone it would also get relayed to the server
+via the outbound `ReportQuality` RPC every 0.5s — a false-Timeout spam for
+what is really just "not wired up yet," which is an entirely ordinary
+integration order (attach the autoload before the probe source is ready).
+The local reading itself is left honest; only the *outbound relay* is
+suppressed, via a `_hasSample` flag set the first time `SampleReceived`
+fires and checked alongside the existing `!Multiplayer.IsServer()` guard in
+`_Process`. A probe source that goes on to break after delivering at least
+one sample is **not** covered by this suppression — it will correctly go on
+reporting (and relaying) `Timeout` once `staleSeconds` climbs past the
+threshold, which is the desired failure mode (silently and permanently
+freezing at a stale reading, the alternative considered and rejected, would
+hide a broken source instead of surfacing it).
+
 **`Reset()` is public because the original subscribed to a host session's
 match-ended event** (`SessionManager.Instance.MatchEnded += Reset`). That
 subscription is cut; call `ConnectionQualityMonitor.Instance.Reset()`
@@ -127,11 +155,36 @@ numeric outputs of `ForPeer` don't actually change under the fix — `Recalculat
 and the RPC-send guard are both keyed on `Multiplayer.IsServer()`, which is
 equally (mis)true offline, so the two "wrong" checks were canceling each
 other out for the values this demo can observe headless. The fix is applied
-anyway, on the same defense-in-depth basis `RpcGuardKit` used, and is covered
-by the demo calling `_Process` directly while offline and confirming no
-phantom `PeerQuality` entries appear.
+anyway, on the same defense-in-depth basis `RpcGuardKit` used.
+
+**This fix has no dedicated covering assertion.** The demo calls `_Process`
+directly while offline and checks `PeerQuality.Count == 0`
+("`offline _Process leaves the peer table empty`" in `DemoHarness.cs`), but
+that is general regression coverage, not proof the `HasRealPeer()` guard is
+what's doing the work — verified by temporarily reverting `_Process` back to
+`Multiplayer.HasMultiplayerPeer()` and re-running the smoke suite: the
+assertion still passed, because `Recalculate()`'s own `IsServer()`
+early-return keeps the peer table empty regardless of which check gates
+`_Process`. A single-instance headless demo has no way to force
+`HasRealPeer()` and `Multiplayer.IsServer()` to disagree (no second peer to
+connect), so this particular guard — like `RpcGuardKit`'s `HasLineOfSight`
+and parts of `RequireServer`/`RequireKnownSender` before it — is verified by
+inspection and documented rather than exercised end-to-end by the bundled
+demo.
 
 `ConnectionQualityMonitor` is a `CanvasLayer`. It constructs fine headless —
 `BuildOverlay()` (which adds a `Label` child) only runs when
 `DisplayServer.GetName() != "headless"`, so no rendering-context guard was
 needed beyond what the original file already had.
+
+**The debug overlay lost two lines of clock-sync display, a user-visible
+change.** The original `UpdateOverlay()` appended `"Clock synced/syncing
+offset … ms"` and `"Server tick …"` lines sourced from
+`NetworkClock.Instance.IsSynchronized` / `.ServerTimeUsec` / `.AuthoritativeTick`
+— that read is exactly the coupling this module cuts, so those two lines are
+gone rather than adapted. The overlay here only ever shows
+`NETWORK [Health]` / `Ping … ms` / `Jitter … ms` / `Loss …%`. A host that
+wants the clock lines back can append them itself after subscribing to
+`QualityChanged`, or by extending `UpdateOverlay`'s output in a subclass/fork
+using its own `NetworkClock` (or equivalent) reference — this module has no
+way to do it without reintroducing the coupling.

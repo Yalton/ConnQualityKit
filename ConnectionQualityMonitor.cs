@@ -45,6 +45,9 @@ public static class ConnectionQualityPolicy
 /// Deliberately does not reference any clock module (see IProbeSource.cs) — the
 /// library's flat, zero-dependency coupling rule applies even to modules the
 /// library itself already ships.
+/// Inert (LocalQuality stays ConnectionQuality.Host) only while offline/unnetworked
+/// or while this instance is the server — see AttachProbeSource for the live-client,
+/// no-source-yet case, which is not inert.
 /// </summary>
 public partial class ConnectionQualityMonitor : CanvasLayer
 {
@@ -66,6 +69,7 @@ public partial class ConnectionQualityMonitor : CanvasLayer
     private Label _overlay = null!;
     private double _updateAccumulator;
     private long _lastResponseUsec;
+    private bool _hasSample;
 
     private sealed record Probe(long SentUsec, bool Answered);
 
@@ -79,10 +83,18 @@ public partial class ConnectionQualityMonitor : CanvasLayer
     }
 
     /// <summary>
-    /// Wires this monitor to a probe source. Until one is attached, the monitor
-    /// stays inert: LocalQuality remains ConnectionQuality.Host and no RTT
-    /// samples accumulate. Calling this again with a new source detaches the
-    /// old one first.
+    /// Wires this monitor to a probe source. Calling this again with a new
+    /// source detaches the old one first.
+    ///
+    /// Only inert (LocalQuality stays ConnectionQuality.Host) while offline,
+    /// unnetworked, or this instance is the server. A live-networked client
+    /// with no source attached — or one whose source hasn't delivered its
+    /// first sample yet — is NOT inert: staleSeconds never advances past
+    /// zero, so Calculate() reports Health = Timeout, which is an honest "no
+    /// quality data yet" reading rather than a bug. To avoid spamming the
+    /// server with that reading before real data exists, the outbound
+    /// ReportQuality RPC is itself suppressed until at least one sample has
+    /// arrived (see the _hasSample guard in _Process).
     /// </summary>
     public void AttachProbeSource(IProbeSource source)
     {
@@ -129,7 +141,11 @@ public partial class ConnectionQualityMonitor : CanvasLayer
         ExpireProbes();
         Recalculate();
         UpdateOverlay();
-        if (!Multiplayer.IsServer()) RpcId(1, nameof(ReportQuality),
+        // Suppressed until _hasSample: without it, a live client whose probe
+        // source hasn't delivered anything yet (attached late, or never
+        // attached) would otherwise relay an honest-but-noisy Timeout reading
+        // to the server every 0.5s. See AttachProbeSource's doc comment.
+        if (!Multiplayer.IsServer() && _hasSample) RpcId(1, nameof(ReportQuality),
             LocalQuality.PingMs, LocalQuality.JitterMs,
             LocalQuality.PacketLossPercent, (int)LocalQuality.Health);
     }
@@ -150,6 +166,7 @@ public partial class ConnectionQualityMonitor : CanvasLayer
 
     private void OnSampleReceived(int sequence, double rttMs)
     {
+        _hasSample = true;
         _lastResponseUsec = (long)Time.GetTicksUsec();
         if (_probes.Remove(sequence)) AddOutcome(true);
         _rtts.Enqueue(rttMs);
@@ -200,7 +217,12 @@ public partial class ConnectionQualityMonitor : CanvasLayer
         TransferMode = MultiplayerPeer.TransferModeEnum.UnreliableOrdered)]
     private void ReportQuality(double ping, double jitter, double loss, int health)
     {
-        if (!HasRealPeer() || !Multiplayer.IsServer())
+        if (!HasRealPeer())
+        {
+            Log.Warn($"Rejected {nameof(ReportQuality)}: no real multiplayer peer connected");
+            return;
+        }
+        if (!Multiplayer.IsServer())
         {
             Log.Warn($"Rejected {nameof(ReportQuality)}: handler is not running on the server");
             return;
@@ -225,6 +247,7 @@ public partial class ConnectionQualityMonitor : CanvasLayer
     /// <summary>Fixed-window per-(peer, action) rate check — the minimal slice of RpcGuardKit's RpcRateLimiter this handler needs, duplicated rather than referenced.</summary>
     private bool AllowReport(long peerId, string action, int maximum, long windowMs)
     {
+        if (maximum <= 0 || windowMs <= 0) return false;
         var now = (long)Time.GetTicksMsec();
         var key = (peerId, action);
         if (!_rateWindows.TryGetValue(key, out var window) || now - window.StartedMs >= windowMs)
@@ -278,6 +301,7 @@ public partial class ConnectionQualityMonitor : CanvasLayer
         _rtts.Clear();
         _peerQuality.Clear();
         _lastResponseUsec = 0;
+        _hasSample = false;
         LocalQuality = ConnectionQuality.Host;
     }
 }
