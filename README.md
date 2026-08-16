@@ -46,11 +46,34 @@ var sanitized = ConnectionQualityPolicy.Sanitize(untrustedPing, untrustedJitter,
 ConnectionQualityMonitor.Instance.AttachProbeSource(mySource);
 ConnectionQuality mine = ConnectionQualityMonitor.Instance.LocalQuality;
 ConnectionQuality theirs = ConnectionQualityMonitor.Instance.ForPeer(peerId);
-ConnectionQualityMonitor.Instance.QualityChanged += (peerId, quality) => { /* ... */ };
 
 // Call when a match/session ends to clear rolling state back to Host baseline:
 ConnectionQualityMonitor.Instance.Reset();
 ```
+
+### The quality signal
+
+`QualityChanged` is a Godot `[Signal]`, so GDScript and the editor's connect
+panel can reach it. Because a signal cannot marshal a C# `record struct`,
+`ConnectionQuality` is carried flattened:
+
+```
+QualityChanged(long peerId, double pingMs, double jitterMs,
+               double packetLossPercent, int health)
+```
+
+`health` is the `ConnectionHealth` enum's integer value — cast back with
+`(ConnectionHealth)health`.
+
+A typed C# event survives alongside it for consumers that want the struct,
+under an `On` prefix (the unprefixed name now belongs to the signal's
+generated event):
+
+```csharp
+ConnectionQualityMonitor.Instance.OnQualityChanged += (peerId, quality) => { /* ... */ };
+```
+
+Both are emitted from one place in the source, so they cannot drift apart.
 
 ## Porting caveats
 

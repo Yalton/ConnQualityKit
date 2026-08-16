@@ -54,7 +54,16 @@ public partial class ConnectionQualityMonitor : CanvasLayer
     public static ConnectionQualityMonitor Instance { get; private set; } = null!;
 
 #nullable enable
-    public event Action<long, ConnectionQuality>? QualityChanged;
+    // Godot signals cannot marshal a C# record struct, so the signal carries
+    // ConnectionQuality flattened (Health as its int enum value — cast back with
+    // (ConnectionHealth)health). The typed C# event survives alongside it under
+    // an `On` prefix, since the unprefixed name now belongs to the generated
+    // signal event. Both are emitted from one place — see EmitQuality.
+    [Signal] public delegate void QualityChangedEventHandler(
+        long peerId, double pingMs, double jitterMs, double packetLossPercent, int health);
+
+    /// <summary>Typed C# counterpart of the <see cref="SignalName.QualityChanged"/> signal.</summary>
+    public event Action<long, ConnectionQuality>? OnQualityChanged;
     private IProbeSource? _probeSource;
 #nullable restore
 
@@ -279,7 +288,11 @@ public partial class ConnectionQualityMonitor : CanvasLayer
     private void ApplyPeerQuality(long peerId, ConnectionQuality quality)
     {
         _peerQuality[peerId] = quality;
-        QualityChanged?.Invoke(peerId, quality);
+        // One place, both surfaces — keep these two lines together so the signal
+        // and the typed event cannot drift apart.
+        EmitSignal(SignalName.QualityChanged, peerId, quality.PingMs, quality.JitterMs,
+                   quality.PacketLossPercent, (int)quality.Health);
+        OnQualityChanged?.Invoke(peerId, quality);
     }
 
     private void BuildOverlay()
