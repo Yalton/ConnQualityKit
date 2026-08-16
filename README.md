@@ -123,6 +123,26 @@ match-ended event** (`SessionManager.Instance.MatchEnded += Reset`). That
 subscription is cut; call `ConnectionQualityMonitor.Instance.Reset()`
 yourself when a match ends.
 
+**The inlined rate limiter has no eviction path, and `Reset()` deliberately
+does not clear it.** `_rateWindows` (the `(peerId, action) ->
+(windowStart, count)` table `AllowReport` reads and writes) is a duplicated
+slice of `RpcGuardKit.RpcRateLimiter` — see the provenance comment on
+`ReportQuality` — but the duplicate omits `RpcRateLimiter.Forget(peerId)`.
+This module owns no disconnect hook to call it from, so an entry is created
+for every peer that ever reports quality and is never removed: entries
+accumulate one per peer for the process lifetime. On a long-running dedicated
+server this is a slow, unbounded memory leak proportional to total distinct
+peers seen, not concurrent peers. `Reset()` clears six other fields back to a
+fresh host-quality baseline but was left to skip `_rateWindows` on purpose:
+`Reset()` fires on match end while peers typically stay connected across
+matches on a persistent server, so clearing rate-limit windows there would
+hand every still-connected peer a fresh spam budget at every match boundary —
+weakening the exact protection this table exists for — without addressing
+the actual leak, which is tied to peer connection lifetime, not match
+lifetime. A host that cares about the leak should evict on its own disconnect
+signal instead (e.g. by forking `AllowReport`/`_rateWindows` or layering an
+equivalent check upstream) — this module doesn't provide that hook.
+
 **A second, catalog-missed coupling was found and cut the same way.** The
 original `ReportQuality` RPC handler gated on `RpcSecurity.RequireServer`,
 `RpcSecurity.RequireKnownSender`, and an `RpcRateLimiter` instance — all

@@ -82,6 +82,11 @@ public partial class ConnectionQualityMonitor : CanvasLayer
         // and the public Reset() below.
     }
 
+    public override void _ExitTree()
+    {
+        if (Instance == this) Instance = null!;
+    }
+
     /// <summary>
     /// Wires this monitor to a probe source. Calling this again with a new
     /// source detaches the old one first.
@@ -213,6 +218,12 @@ public partial class ConnectionQualityMonitor : CanvasLayer
     // checked SessionManager.Instance.Players.ContainsKey(sender) — a second,
     // host-specific coupling — which is dropped for the same reason RpcGuardKit
     // dropped it: a peer id resolving at all (sender > 0) is what's left.
+    //
+    // Minimal slice of RpcGuardKit.RpcRateLimiter, duplicated rather than
+    // referenced (the spec forbids inter-module dependencies). Deliberate
+    // omission: Forget(peerId) — this module has no disconnect hook, so
+    // _rateWindows entries accumulate one per peer for the process lifetime,
+    // and Reset() deliberately does not clear it either. See README porting caveats.
     [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = false,
         TransferMode = MultiplayerPeer.TransferModeEnum.UnreliableOrdered)]
     private void ReportQuality(double ping, double jitter, double loss, int health)
