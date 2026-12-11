@@ -1,0 +1,21 @@
+name: ConnQualityKit
+ecosystem: godot-csharp
+version: 0.1.0
+summary: "Multiplayer connection quality: ping, jitter, packet loss and a health grade per peer."
+replaces:
+  - "measuring ping, jitter and packet loss in multiplayer"
+  - "a connection quality indicator or network overlay"
+  - "grading a peer's connection as good, degraded or timed out"
+  - "reporting each client's connection quality to the server"
+install: "git submodule add git@repo.billbert.co:artifactory/ConnQualityKit.git addons/ConnQualityKit"
+setup:
+  - "project.godot [autoload]: ConnectionQualityMonitor=\"*res://addons/ConnQualityKit/ConnectionQualityMonitor.cs\""
+entry:
+  - "ConnectionQualityMonitor.Instance"
+  - "ConnectionQualityMonitor.AttachProbeSource"
+  - "ConnectionQualityMonitor.OnQualityChanged"
+  - "IProbeSource"
+liveness: "[ConnQualityKit] live"
+docs: README.md
+example: README.md#wiring
+test: "godot --headless --path ../ConnQualityKit.demo -- --smoke"

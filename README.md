@@ -17,25 +17,51 @@ singleton.
 
 ## Install
 
-The repository is private, so whoever installs it needs access to
-`repo.billbert.co`.
-
-As a submodule, if you want `git pull` to bring updates:
-
 ```bash
-git submodule add git@repo.billbert.co:yalt/ConnQualityKit.git addons/ConnQualityKit
+git submodule add git@repo.billbert.co:artifactory/ConnQualityKit.git addons/ConnQualityKit
 ```
 
-Or copy the folder into `res://addons/ConnQualityKit/`. There is no build step and no
-dependencies, so a plain copy works exactly as well and is easier to edit in
-place — which the porting caveats below assume you may want to.
+Submodule only: do not copy or edit the kit's files. If you already committed the
+folder inline, `git rm -r --cached addons/ConnQualityKit` first; `git submodule add`
+refuses a path that is already in the index.
 
-If you already committed the folder inline, `git rm -r --cached addons/ConnQualityKit`
-first; `git submodule add` refuses a path that is already in the index.
+## Wiring
+
+Register the autoload in `project.godot`:
+
+```ini
+[autoload]
+ConnectionQualityMonitor="*res://addons/ConnQualityKit/ConnectionQualityMonitor.cs"
+```
+
+Then attach a probe source (your network clock's ping events) and listen for
+quality changes:
+
+```csharp
+using System;
+using Godot;
+using ConnQualityKit;
+
+public partial class Main : Node, IProbeSource
+{
+    public event Action<int, long>? ProbeSent;          // raise when you send a probe (sequence, sentUsec)
+    public event Action<int, double>? SampleReceived;   // raise when its reply arrives (sequence, rttMs)
+
+    public override void _Ready()
+    {
+        var monitor = ConnectionQualityMonitor.Instance;   // the autoload printed "[ConnQualityKit] live"
+        monitor.AttachProbeSource(this);
+        monitor.OnQualityChanged += (peerId, q) => GD.Print($"peer {peerId}: {q.ShortText}");
+    }
+}
+```
+
+Running the game prints `[ConnQualityKit] live` once, from the autoload's
+`_Ready`.
 
 ## Setup
 
-1. Copy/clone this folder to `res://addons/ConnQualityKit/`.
+1. Install the submodule (see Install).
 2. Register the autoload **script-first** (it's a single `CanvasLayer` with
    no scene) in `project.godot`:
    ```ini

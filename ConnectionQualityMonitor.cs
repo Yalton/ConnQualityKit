@@ -85,6 +85,7 @@ public partial class ConnectionQualityMonitor : CanvasLayer
     public override void _Ready()
     {
         Instance = this;
+        GD.Print("[ConnQualityKit] live");
         Layer = 90;
         if (DisplayServer.GetName() != "headless") BuildOverlay();
         // No NetworkClock/SessionManager subscriptions here — see AttachProbeSource
